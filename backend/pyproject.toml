@@ -1,0 +1,28 @@
+[project]
+name = "maintenance-operations-assistant"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi>=0.165.2",
+    "langchain>=1.5.2",
+    "langchain-openrouter>=0.3.0",
+    "psycopg[binary]>=3.3.9",
+    "pydantic-settings>=2.16.4",
+    "sqlalchemy>=2.1.10",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-m 'not integration'"
+markers = ["integration: needs the Docker Postgres (run with -m integration)"]
+# Third-party deprecation noise (langsmith on Python 3.14); our own code stays strict.
+filterwarnings = ["ignore::DeprecationWarning:langsmith.*"]

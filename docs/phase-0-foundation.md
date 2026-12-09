@@ -17,13 +17,14 @@ It builds the skeleton everything else plugs into: database, migrations, API, UI
 - `docker-compose.yml`: one service, Postgres with pgvector (`pgvector/pgvector` image) on port 5432, a named volume and a health check. pgvector is unused until Phase 2, but it saves a database switch later.
 
 ### 2. Backend setup
-- `backend/requirements.txt`: fastapi, uvicorn, sqlalchemy 2.x, `psycopg[binary]` (psycopg 3), alembic, pydantic-settings, langchain, langchain-openrouter (all chat models), pytest, httpx. Pin exact versions.
+- **uv** project in `backend/` (`pyproject.toml` + `uv.lock`, Python 3.14): fastapi, uvicorn, sqlalchemy 2.x, `psycopg[binary]` (psycopg 3), alembic, pydantic-settings, langchain, langchain-openrouter (all chat models); dev group: pytest, httpx. `uv.lock` pins exact versions.
 - `core/config.py` (pydantic-settings, reads `backend/.env`):
 
 | Setting | Env var | Default |
 |---|---|---|
 | `database_url` | `DATABASE_URL` | `postgresql+psycopg://app:app@localhost:5432/maintenance` |
-| `openrouter_api_key` | `OPENROUTER_API_KEY` | required; **the only model key in the project** |
+| `openrouter_api_key` | `OPENROUTER_API_KEY` | **the only model key in the project**; without it the app runs and tickets get fallback values |
+| `llm_reasoning_effort` | `LLM_REASONING_EFFORT` | `none` (classification needs no reasoning; empty = provider default) |
 | `llm_model` | `LLM_MODEL` | `openrouter:anthropic/claude-haiku-5.5` (SPEC §3.1) |
 | `llm_temperature` | `LLM_TEMPERATURE` | **unset**; only passed to the model when set (SPEC §3.1) |
 | `llm_max_tokens` | `LLM_MAX_TOKENS` | `256` |
@@ -40,35 +41,38 @@ It builds the skeleton everything else plugs into: database, migrations, API, UI
 | `id` | int PK | |
 | `title` | String(255) | required |
 | `description` | Text | required, max 2,000 characters (validated in the schema) |
-| `priority` | String enum: `Low` / `Medium` / `High` | user-chosen, default `Low` |
-| `status` | String enum: `Pending` / `In Progress` / `Completed` | default `Pending` |
-| `category` | String(50) null | AI |
+| `priority` | Postgres ENUM `ticket_priority`: `Low` / `Medium` / `High` | user-chosen, default `Low` |
+| `status` | Postgres ENUM `ticket_status`: `Pending` / `In Progress` / `Completed` | default `Pending` |
+| `category_id` | FK → `categories.id` null, `ON DELETE RESTRICT` | set from the AI's category name |
 | `ai_summary` | String(255) null | AI |
 | `created_at`, `updated_at` | timestamptz | |
 
-- Enums use `native_enum=False` (SPEC §6.3).
+- Enums are native Postgres ENUM types created by the migration (SPEC §6.3).
+- `categories` lookup table: `id`, `name` (unique). The migration seeds Plumbing, Electrical, HVAC, Furniture, General.
 - Alembic: `alembic init`, `env.py` uses `settings.database_url` + `Base.metadata`. First migration `create tickets`.
 
 ### 4. Model factory: `ai/llm.py`
-- `get_chat_model(model: str | None = None) -> BaseChatModel`: `init_chat_model(model or settings.llm_model, max_tokens=…, timeout=…, max_retries=2)`, plus `temperature` only if it is set, and the OpenRouter `require_parameters` preference (SPEC §3.1). Cached per model string with `functools.lru_cache`. The `model` argument lets the eval scripts compare models without changing env.
+- `get_chat_model(model: str | None = None) -> BaseChatModel`: `ChatOpenRouter(model=model or settings.llm_model, api_key=…, max_tokens=…, timeout=<LLM_TIMEOUT_S in **milliseconds**>, max_retries=0)`, plus `temperature` and `reasoning={"effort": …}` only if set. The OpenRouter `require_parameters` preference is added in Phase 1, where structured output starts (SPEC §3.1). Cached per model string with `functools.lru_cache`. The `model` argument lets the eval scripts compare models without changing env.
 - **Lazy**: nothing is created at import time, so tests and the app start without network access. (The reference builds its client when the module is imported, which forces its tests to patch it early.)
 
 ### 5. First chains: `ai/prompts.py` + `ai/classify.py`
-- `CATEGORY_PROMPT`: categories Plumbing / Electrical / HVAC / Furniture / General; output only the category name; ambiguous → General; Arabic input → English category.
+- `CATEGORY_PROMPT`: the allowed categories come in as a `{categories}` variable (read from the `categories` table); output only the category name; ambiguous → `{fallback}` (General); Arabic input → English category.
 - `SUMMARY_PROMPT`: one English sentence of at most 10 words.
 - Chains: `CATEGORY_PROMPT | model | StrOutputParser()` and the same for the summary.
 - **Run both at once** with `RunnableParallel({"category": …, "summary": …})`. One `invoke` runs both calls concurrently, which halves creation latency compared with the reference's sequential calls.
-- `classify_ticket(description) -> ClassifyResult(category, summary)`:
+- Each model call is wrapped in `with_retry(stop_after_attempt=2)`.
+- `classify_ticket(description, categories) -> ClassifyResult(category, summary)`:
   - category normalized case-insensitively against the allowed list; unknown → `General`
   - empty summary → `"Maintenance issue reported"`
   - any exception → both fallbacks, logged. **Creating a ticket never fails because of the AI.**
 
-### 6. API (`api/tickets.py`, `api/stats.py`)
+### 6. API (`api/tickets.py`, `api/system.py`)
 | Endpoint | Notes |
 |---|---|
 | `POST /api/tickets` | `TicketCreate {title, description, priority?}` → calls `classify_ticket` → 201 `TicketRead` |
 | `GET /api/tickets?skip&limit` | newest first, `{items, total, page, pages}`, limit 1–100 |
 | `GET /api/tickets/{id}` | 200 or 404 |
+| `GET /api/categories` | the lookup table, in id order |
 | `GET /api/stats` | total, most common category, high-priority count |
 | `GET /api/health` | `{status: "ok"}`. Does not call the model. |
 
@@ -81,13 +85,13 @@ CORS from `frontend_origins`.
 - `lib/api.ts` typed client; types in `types/index.ts` matching the API schemas.
 
 ### 8. Tests
-- `conftest.py`: in-memory SQLite (`StaticPool`), `get_db` override, `create_all` per test, `classify_ticket` patched to return fixed values.
+- `conftest.py`: in-memory SQLite (`StaticPool`), `get_db` override, `create_all` per test, and the classifier swapped through FastAPI's `get_classifier` dependency (no patching).
 - API: create 201 + AI fields; 422 on missing or too-long fields; list pagination + newest-first; detail 200/404; stats on empty and seeded data; health.
-- `test_classify.py` with a LangChain fake chat model: valid category; lowercase → normalized; unknown text → General; empty summary → default; model raises → fallbacks.
+- `test_classify.py` with a LangChain fake chat model: valid category; lowercase → normalized; unknown text → General; empty summary → default; model raises → fallbacks after a bounded number of attempts; a category added to the table reaches the prompt.
 
 ### 9. Docs (in the same commit)
 - README: what it is, architecture sketch, setup (`docker compose up -d`, `alembic upgrade head`, `uvicorn`, `npm run dev`), env vars.
-- `docs/architecture-decisions.md` with the first records: FastAPI + SQLAlchemy + Alembic; Postgres + pgvector from day one; one OpenRouter key for all models through LangChain `init_chat_model`, with the SPEC §3.1 shortlist (why a gateway instead of separate provider keys: one bill, easy model comparison; trade-off: ~5.5% credit fee, routing variance); enums as strings.
+- `docs/architecture-decisions.md` with the first records: FastAPI + SQLAlchemy + Alembic; Postgres + pgvector from day one; one OpenRouter key for all models through LangChain's `ChatOpenRouter`, with the SPEC §3.1 shortlist (why a gateway instead of separate provider keys: one bill, easy model comparison; trade-off: ~5.5% credit fee, routing variance); enums as strings.
 - `docs/prompts.md`: the category and summary prompts and why each rule exists.
 
 ### 10. Ops

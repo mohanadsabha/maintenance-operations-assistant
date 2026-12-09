@@ -21,7 +21,7 @@ Since Phase 0 the app has followed the serverless rules in SPEC §6.4: no long-r
 
 ### 2. Vercel
 - Monorepo: the Next.js frontend + the FastAPI backend as a Python function. Add `vercel.json` routes (`/api/*` → backend) and an `api/index.py` entry point that imports the FastAPI app.
-- The Python dependencies must be in the `requirements.txt` Vercel reads. Confirm the built function stays under Vercel's **bundle-size limit**; if not, drop unused extras (e.g. dev and eval dependencies go in a separate `requirements-dev.txt`).
+- Dependencies come from uv. If Vercel's Python runtime needs a `requirements.txt`, generate it with `uv export --no-dev`, so the dev group (pytest, eval tools) stays out. Confirm the built function stays under Vercel's **bundle-size limit**, and that Vercel supports the project's Python version.
 - Set the function's max duration to fit the measured p95 latencies.
 - Environment variables: `DATABASE_URL`, `LLM_MODEL`, `AGENT_MODEL`, `EMBEDDING_MODEL`, `OPENROUTER_API_KEY` (the only model key), `FRONTEND_ORIGINS`, rate-limit settings. LangSmith is optional in production (synthetic data only).
 - `NEXT_PUBLIC_API_URL` empty (same origin).

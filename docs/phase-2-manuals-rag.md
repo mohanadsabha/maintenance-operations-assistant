@@ -18,7 +18,7 @@
 - Chunk metadata: `document_id`, `title`, `page`, `category`, `equipment_type`.
 
 ### 2. Document registry (migration)
-New table `documents`: `id`, `title`, `equipment_type`, `category`, `source_url`, `page_count`, `content_hash`, `ingested_at`.
+New table `documents`: `id`, `title`, `equipment_type`, `category_id` (FK → `categories`), `source_url`, `page_count`, `content_hash`, `ingested_at`.
 
 ### 3. Ingestion CLI
 `python -m app.ai.rag.ingest <pdf> --title … --category HVAC --equipment-type "split AC" --source-url …`

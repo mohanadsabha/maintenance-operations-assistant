@@ -28,7 +28,7 @@ There are two goals:
 | AI calls | Two separate Groq calls returning free text, checked against a list by hand | LangChain chains → one validated **structured** extraction → RAG, agent and graphs |
 | Model | Groq, Llama 3.3 70B, hard-coded | **Provider-agnostic**: model set in config, chosen by our own evals (default Claude Haiku 5.5) |
 | Endpoints | Create, list, stats only (no detail, no updates) | Full ticket lifecycle: detail, status, resolution, assignment, audit |
-| Schema | `create_all` at import time; Postgres ENUM columns | **Alembic from day one**; enums stored as strings |
+| Schema | `create_all` at import time; Postgres ENUMs holding the Python member *names* (`IN_PROGRESS`) | **Alembic from day one**; Postgres ENUM types holding the readable *values* (`In Progress`), created and changed only in migrations |
 | DB driver | psycopg2 | **psycopg 3** (required by `langchain-postgres` and the LangGraph Postgres saver) |
 | Priority | User-chosen only | User-chosen, **plus** an AI suggestion that never overwrites it |
 | Quality | Unit tests with mocked AI | Unit tests **plus** eval sets that measure model quality |
@@ -38,12 +38,12 @@ There are two goals:
 
 | Concern | Choice | Notes |
 |---|---|---|
-| Backend | Python 3.13, FastAPI, SQLAlchemy 2.x, Pydantic v2, pydantic-settings | |
+| Backend | Python 3.14, FastAPI, SQLAlchemy 2.x, Pydantic v2, pydantic-settings | Managed with **uv** (`pyproject.toml` + `uv.lock`); commands run with `uv run`. |
 | Frontend | Next.js (App Router), React, Tailwind CSS, shadcn/ui, React Hook Form + Zod | |
 | Database | **Postgres + pgvector** in Docker locally; Neon in Phase 8 | One database for tickets, vectors and LangGraph state. |
 | Migrations | Alembic | Starting in Phase 0. |
 | Model access | **One OpenRouter key (`OPENROUTER_API_KEY`) for every model, chat and embeddings** | One account, one bill, one spending limit. No markup on token prices; OpenRouter charges a fee when buying credits (about 5.5%). |
-| Chat model | **Default `openrouter:anthropic/claude-haiku-5.5`**; any model from the §3.1 shortlist | `init_chat_model("openrouter:<slug>")` via `langchain-openrouter`. Changing model is a config change only. |
+| Chat model | **Default `anthropic/claude-haiku-5.5`**; any model from the §3.1 shortlist | `ChatOpenRouter` from `langchain-openrouter`, with the OpenRouter slug in `LLM_MODEL`. Changing model is a config change only. |
 | Embeddings | `openai/text-embedding-3-small` **through OpenRouter** *(default; see D2)* | OpenRouter's embeddings endpoint (`/api/v1/embeddings`) through `langchain-openai`'s `OpenAIEmbeddings` with `base_url` set to OpenRouter. 1536 dimensions, ~$0.02 per 1M tokens. |
 | Vector store | pgvector through `langchain-postgres` | |
 | Workflows | LangGraph + Postgres checkpointer | |
@@ -119,7 +119,7 @@ docker-compose.yml        # Postgres + pgvector
 README.md
 docs/                     # these specs + architecture-decisions.md + prompts.md + manuals.md
 backend/
-  requirements.txt
+  pyproject.toml, uv.lock  # uv
   alembic/                # migrations
   app/
     main.py
@@ -143,7 +143,8 @@ frontend/                 # Next.js app
 
 ### 6.3 Database rules
 - **Every schema change is an Alembic migration** (from Phase 0). The app never calls `create_all`; tests may, on SQLite.
-- **Enums are stored as strings** (`sa.Enum(..., native_enum=False)` or `String` + app validation), never as Postgres ENUM types. Adding a value must not need a type migration.
+- **Enums are native Postgres ENUM types** (owner decision, Phase 0), named `<table>_<field>` (e.g. `ticket_status`) and holding the readable values. Models use `sa.Enum(<StrEnum>, name=…, values_callable=…)`. Types are created in migrations; **adding a value needs a new migration** with `ALTER TYPE … ADD VALUE`, and removing or renaming one needs a type rebuild. Alembic autogenerate does not detect value changes, so the integration test compares the database labels with the code.
+- **Open-ended lists are lookup tables, not ENUMs** (owner decision, Phase 0). Categories live in a `categories` table referenced by `category_id` foreign keys, so a category is added with one INSERT, no migration or code change. The AI prompt reads the current names from the table. `General` must always exist (it is the AI fallback).
 - Timestamps are timezone-aware UTC.
 
 ### 6.4 Design for serverless (deploy comes in Phase 8)
@@ -165,7 +166,7 @@ We deploy to Vercel at the end, so each phase is designed for it now, to keep Ph
 
 ### 6.6 Cost controls
 - One OpenRouter key with a spending limit from Phase 0. Expected spend for the whole project, all evals included: about $10 of credit (estimate: ~$0.22 per full eval run across 3 models; ~$1 per run with the Sonnet ceiling).
-- Model settings in config: `LLM_MODEL`, `LLM_TEMPERATURE=0`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_S`.
+- Model settings in config: `LLM_MODEL`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_S`, `LLM_REASONING_EFFORT` (`LLM_TEMPERATURE` only if set). Each model call is tried at most twice (`with_retry`), so its worst case is bounded; the OpenRouter SDK's own minutes-long retry window is turned off.
 - Documents are embedded once; re-embedded only when the content changes.
 - Rate limits on AI endpoints (Phase 7), required before the public deploy (Phase 8).
 
@@ -176,7 +177,7 @@ Tickets may be in Arabic or English. Stored AI fields (category, summary, extrac
 
 | Phase | Change |
 |---|---|
-| 0 | `tickets`: id, title, description, priority, status, category, ai_summary, created_at, updated_at. |
+| 0 | `categories` lookup table (id, name; seeded with Plumbing, Electrical, HVAC, Furniture, General). `tickets`: id, title, description, priority (ENUM), status (ENUM), category_id (FK), ai_summary, created_at, updated_at. |
 | 1 | `tickets` + location, equipment, ai_suggested_priority, missing_info (JSON), ai_model, ai_status. |
 | 2 | New `documents` table (manual registry); pgvector collection `manuals`; `tickets` + troubleshooting (JSON), troubleshooting_at. |
 | 3 | `tickets` + resolution_notes, resolved_at; pgvector collection `tickets`. |
@@ -188,7 +189,7 @@ Tickets may be in Arabic or English. Stored AI fields (category, summary, extrac
 
 | Phase | Endpoint | Purpose |
 |---|---|---|
-| 0 | `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/{id}`, `GET /api/stats`, `GET /api/health` | Basics. |
+| 0 | `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/{id}`, `GET /api/categories`, `GET /api/stats`, `GET /api/health` | Basics. |
 | 1 | — | Responses gain the extraction fields. |
 | 2 | `POST /api/tickets/{id}/troubleshoot` | Cited troubleshooting (cached). |
 | 3 | `PATCH /api/tickets/{id}`, `GET /api/tickets/{id}/similar` | Lifecycle + similar fixes. |
@@ -211,5 +212,5 @@ Tickets may be in Arabic or English. Stored AI fields (category, summary, extrac
 | D2 | Embedding model (through OpenRouter) | `openai/text-embedding-3-small`. Candidates for Arabic: `baai/bge-m3`, `qwen/qwen3-embedding-8b` (~$0.01 per 1M tokens); compare with the Phase 2 retrieval eval. Switching later means re-embedding everything. | Phase 2 |
 | D3 | Which equipment manuals | 3–5 **publicly available** PDFs. The repo stores source URLs, not the PDFs. | Phase 2 |
 | D4 | `PGVector` vs `PGVectorStore` (`langchain-postgres`) | Check current docs. Prefer simple JSONB metadata filtering. | Phase 2 |
-| D5 | Project / repo name | "Maintenance Operations Assistant" (working title) | Phase 0 |
+| D5 | Project / repo name | **Decided:** "Maintenance Operations Assistant" | Phase 0 ✅ |
 | D6 | Final host | Vercel + Neon. Revisit if Phase 6 latencies exceed the function timeout. | Phase 8 |

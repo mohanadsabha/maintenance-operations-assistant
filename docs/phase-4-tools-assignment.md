@@ -16,10 +16,10 @@ New table `technicians`:
 |---|---|---|
 | `id` | int PK | |
 | `name` | String(100) | |
-| `skills` | JSON | list of `Category` values |
 | `is_active` | bool | |
 | `max_open_tickets` | int | default 5 |
 
+- Join table `technician_skills` (`technician_id`, `category_id`), both foreign keys, composite primary key. A technician's skills are rows here, so a new category can be assigned without schema changes.
 - `tickets` gains `assigned_technician_id` (FK → technicians, null).
 - Seed script `python -m app.seed_technicians`: ~6 technicians. Cover every category, have some with several skills, one inactive, and one already at max load.
 - `GET /api/technicians` returns each technician with their **current load** (count of assigned tickets not `Completed`).

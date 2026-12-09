@@ -20,7 +20,7 @@ START → gather_context → propose_assignment → await_approval (interrupt) �
 
 ### 1. Data (migration)
 - `tickets` gains:
-  - `dispatch_status` **String(20)** null: `awaiting_approval` | `approved` | `rejected`. A string, not an ENUM (SPEC §6.3).
+  - `dispatch_status` Postgres ENUM `ticket_dispatch_status` null: `awaiting_approval` | `approved` | `rejected` (SPEC §6.3).
   - `dispatch_proposal` JSON null: a snapshot of the proposal the manager saw.
 - New table `audit_events`: `id`, `ticket_id` (FK), `actor` (String), `action` (String), `payload` (JSON), `created_at`.
   - Actions: `dispatch_prepared`, `dispatch_approved`, `dispatch_edited`, `dispatch_rejected`, `status_changed`, `assigned_manually`.

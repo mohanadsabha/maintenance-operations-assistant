@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets: only the *.example files are committed
+.env
+.env.*
+!.env.example
+
+# Equipment manuals are not committed (docs/manuals.md lists their sources)
+*.pdf
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/

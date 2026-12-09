@@ -11,11 +11,10 @@
 
 ### 1. Extraction schema: `ai/intake.py`
 ```python
-class Category(str, Enum): PLUMBING, ELECTRICAL, HVAC, FURNITURE, GENERAL
 class MissingField(str, Enum): LOCATION="location", EQUIPMENT="equipment", PROBLEM_DETAILS="problem_details"
 
 class TicketExtraction(BaseModel):
-    category: Category
+    category: str           # one of the names in the `categories` table
     summary: str            # English, at most 10 words
     location: str | None    # e.g. "Room 301", "Building B kitchen"
     equipment: str | None   # e.g. "kitchen faucet", "split AC unit"
@@ -23,6 +22,7 @@ class TicketExtraction(BaseModel):
     missing_info: list[MissingField]
 ```
 - `Field(description=...)` on every field; the descriptions become part of what the model sees.
+- `category` comes from the `categories` lookup table, so the schema is **built at request time** with the current names as allowed values (e.g. `Literal[...]` via `pydantic.create_model`). A category added to the table is offered to the model without a code change.
 - `MissingField` is a **fixed enum**, not free text. That keeps it measurable now and lets Phase 5 turn each value into a question.
 
 ### 2. Chain
@@ -39,7 +39,7 @@ class TicketExtraction(BaseModel):
 |---|---|---|
 | `location` | String(255) null | |
 | `equipment` | String(255) null | |
-| `ai_suggested_priority` | String enum null | |
+| `ai_suggested_priority` | ENUM `ticket_priority` null | reuses the existing type (`create_type=False` in the migration) |
 | `missing_info` | JSON null | list of `MissingField` values |
 | `ai_model` | String(100) null | which model produced it (needed for evals) |
 | `ai_status` | String(20) null | `ok` / `fallback` |
